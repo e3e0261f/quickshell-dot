@@ -1,0 +1,8 @@
+[package]
+name = "albion-qspam"
+version = "0.2.2"
+edition = "2021"
+
+[dependencies]
+evdev = "0.13"
+

@@ -1,0 +1,13 @@
+[workspace]
+resolver = "2"
+
+members = [
+    "albion-ptm",
+    "albion-qspam",
+    "albion-recorder",
+]
+
+[profile.release]
+opt-level = 3
+lto = true
+strip = true
