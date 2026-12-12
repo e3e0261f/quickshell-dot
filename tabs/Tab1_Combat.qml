@@ -311,7 +311,9 @@ Column {
                         anchors.left: parent.left; anchors.verticalCenter: parent.verticalCenter
                         Text { text: "多按鍵按住連發模式"; color: "#ffffff"; font.pixelSize: 11; font.bold: true }
                         Text {
-                            text: "按住 " + ((rootContext && rootContext.spamKeys) ? rootContext.spamKeys.join(" / ").toUpperCase() : "Q") + " 無限連發，鬆手即停"
+                            text: (rootContext && rootContext.spamKeys && rootContext.spamKeys.length > 0)
+                                ? ("按住 " + rootContext.spamKeys.join(" / ").toUpperCase() + " 無限連發，鬆手即停")
+                                : "尚未設定按鍵 · 點擊「+」自由添加"
                             color: "#71717a"; font.pixelSize: 9
                         }
                     }
@@ -336,12 +338,29 @@ Column {
                     width: parent.width
                     spacing: 5
 
+                    Rectangle {
+                        visible: !rootContext || !rootContext.spamKeys || rootContext.spamKeys.length === 0
+                        width: emptySpamTxt.implicitWidth + 12
+                        height: 20
+                        radius: 6
+                        color: "#27272a"
+                        border.color: "#3f3f46"
+                        border.width: 1
+                        Text {
+                            id: emptySpamTxt
+                            anchors.centerIn: parent
+                            text: "未選擇按鍵"
+                            color: "#71717a"
+                            font.pixelSize: 9
+                        }
+                    }
+
                     Repeater {
-                        model: (rootContext && rootContext.spamKeys) ? rootContext.spamKeys : ["q"]
+                        model: (rootContext && rootContext.spamKeys) ? rootContext.spamKeys : []
                         Rectangle {
                             required property var modelData
                             readonly property string keyName: String(modelData)
-                            readonly property bool canRemove: rootContext && rootContext.spamKeys && rootContext.spamKeys.length > 1
+                            readonly property bool canRemove: true
                             width: keyTagRow.implicitWidth + 12
                             height: 20
                             radius: 6
@@ -488,6 +507,35 @@ Column {
                                             addKeyInput.focus = false;
                                         }
                                     }
+                                }
+                            }
+                        }
+
+                        Item {
+                            width: parent.width; height: 18
+                            Text {
+                                anchors.left: parent.left; anchors.verticalCenter: parent.verticalCenter
+                                text: (!rootContext || rootContext.qspamEmitFirst)
+                                    ? "首擊補發: 開（適合系統攔截原生鍵時）"
+                                    : "首擊補發: 關（原生直通，防聊天雙擊）"
+                                color: "#71717a"; font.pixelSize: 8
+                            }
+                            Rectangle {
+                                anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
+                                width: emitChipTxt.implicitWidth + 10; height: 16; radius: 4
+                                color: (!rootContext || rootContext.qspamEmitFirst) ? "#3b1722" : "#18181b"
+                                border.color: (!rootContext || rootContext.qspamEmitFirst) ? themeContext.geminiCoral : "#3f3f46"
+                                border.width: 1
+                                Text {
+                                    id: emitChipTxt
+                                    anchors.centerIn: parent
+                                    text: (!rootContext || rootContext.qspamEmitFirst) ? "● 首擊補發" : "○ 純直通"
+                                    color: (!rootContext || rootContext.qspamEmitFirst) ? "#fda4af" : "#a1a1aa"
+                                    font.pixelSize: 8; font.bold: true
+                                }
+                                MouseArea {
+                                    anchors.fill: parent; cursorShape: Qt.PointingHandCursor
+                                    onClicked: if (rootContext) rootContext.qspamEmitFirst = !rootContext.qspamEmitFirst
                                 }
                             }
                         }

@@ -75,6 +75,42 @@ Item {
                 "col": cyan
             });
         }
+        if (rootContext && rootContext.gameSleepGuardEnabled) {
+            if (rootContext.hasGamepadBlocker) {
+                next.push({
+                    "icon": "🎮",
+                    "tag": "手柄操作",
+                    "title": rootContext.gamepadBlockerText || "手把/搖桿活動中",
+                    "col": "#34d399"
+                });
+            }
+            if (rootContext.hasGameProcessBlocker) {
+                var gameLabel = rootContext.gameProcessBlockerText || "3D 遊戲進程";
+                var apiSuffix = rootContext.gameProcessApi ? (" · " + rootContext.gameProcessApi) : "";
+                next.push({
+                    "icon": "🕹️",
+                    "tag": "遊戲運行",
+                    "title": gameLabel + apiSuffix,
+                    "col": "#fb7185"
+                });
+            }
+            if (rootContext.hasGpuBlocker) {
+                next.push({
+                    "icon": "📊",
+                    "tag": "顯卡 3D 負載",
+                    "title": "GPU " + rootContext.gpuUsagePercent + "% · OpenGL/Vulkan 渲染中",
+                    "col": "#f59e0b"
+                });
+            }
+            if (rootContext.hasGameModeBlocker) {
+                next.push({
+                    "icon": "⚡",
+                    "tag": "GameMode",
+                    "title": "gamemoded 遊戲效能模式運行中",
+                    "col": cyan
+                });
+            }
+        }
         var seenApps = {};
         if (Mpris && Mpris.players && Mpris.players.values) {
             for (var i = 0; i < Mpris.players.values.length; i++) {
@@ -108,7 +144,10 @@ Item {
             }
         }
         if (next.length === 0) {
-            next.push({ "icon": "✅", "tag": "倒計時中", "title": "無鍵鼠活動與媒體播放，正在倒計時", "col": "#4ade80" });
+            var idleTitle = (rootContext && rootContext.gameSleepGuardEnabled && rootContext.gamepadConnectedCount > 0)
+                ? ("已連接 " + rootContext.gamepadConnectedCount + " 個手柄(無按鍵/搖桿輸入)，倒計時中")
+                : "無鍵鼠/手柄/遊戲活動與媒體播放，正在倒計時";
+            next.push({ "icon": "✅", "tag": "倒計時中", "title": idleTitle, "col": "#4ade80" });
         }
         sleepBlockerList = next;
     }
@@ -272,6 +311,15 @@ Item {
         function onCaffeineActiveChanged() { tab3.refreshSleepBlockers(); }
         function onActiveAudioStreamsChanged() { tab3.refreshSleepBlockers(); }
         function onHasMediaBlockerChanged() { tab3.refreshSleepBlockers(); }
+        function onGameSleepGuardEnabledChanged() { tab3.refreshSleepBlockers(); }
+        function onHasGamepadBlockerChanged() { tab3.refreshSleepBlockers(); }
+        function onGamepadBlockerTextChanged() { tab3.refreshSleepBlockers(); }
+        function onGamepadConnectedCountChanged() { tab3.refreshSleepBlockers(); }
+        function onHasGameProcessBlockerChanged() { tab3.refreshSleepBlockers(); }
+        function onGameProcessBlockerTextChanged() { tab3.refreshSleepBlockers(); }
+        function onHasGpuBlockerChanged() { tab3.refreshSleepBlockers(); }
+        function onGpuUsagePercentChanged() { tab3.refreshSleepBlockers(); }
+        function onHasGameModeBlockerChanged() { tab3.refreshSleepBlockers(); }
     }
 
     Timer {
@@ -403,25 +451,73 @@ Item {
                     width: parent.width; spacing: 8
 
                     Rectangle {
+                        id: sleepBlockersBox
                         visible: tab3.showSleepBlockers
-                        width: parent.width; height: Math.max(46, 24 + tab3.sleepBlockerList.length * 24); radius: 8
+                        width: parent.width; height: Math.max(46, sleepBlockersCol.implicitHeight + 12); radius: 8
                         color: "#121216"; border.color: "#2e2e36"; border.width: 1
                         Column {
-                            anchors.fill: parent; anchors.margins: 6; spacing: 4
-                            Text { text: "🛡️ 當前阻擋睡眠的動作"; color: "#71717a"; font.pixelSize: 9; font.bold: true }
+                            id: sleepBlockersCol
+                            anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top; anchors.margins: 6; spacing: 4
+                            Item {
+                                width: parent.width; height: 18
+                                Text {
+                                    anchors.left: parent.left; anchors.verticalCenter: parent.verticalCenter
+                                    text: "🛡️ 當前阻擋睡眠的動作"
+                                    color: "#71717a"; font.pixelSize: 9; font.bold: true
+                                }
+                                Rectangle {
+                                    id: gameGuardBtn
+                                    readonly property bool guardOn: !rootContext || rootContext.gameSleepGuardEnabled !== false
+                                    anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
+                                    width: gameGuardRow.implicitWidth + 10; height: 16; radius: 4
+                                    color: gameGuardBtn.guardOn ? "#052e16" : "#27272a"
+                                    border.color: gameGuardBtn.guardOn ? "#10b981" : "#52525b"
+                                    border.width: 1
+                                    Row {
+                                        id: gameGuardRow
+                                        anchors.centerIn: parent; spacing: 3
+                                        Text {
+                                            text: gameGuardBtn.guardOn ? "●" : "○"
+                                            color: gameGuardBtn.guardOn ? "#34d399" : "#71717a"
+                                            font.pixelSize: 8; anchors.verticalCenter: parent.verticalCenter
+                                        }
+                                        Text {
+                                            text: "🎮 遊戲/顯卡/手柄防休眠"
+                                            color: gameGuardBtn.guardOn ? "#6ee7b7" : "#a1a1aa"
+                                            font.pixelSize: 8; font.bold: true; anchors.verticalCenter: parent.verticalCenter
+                                        }
+                                    }
+                                    MouseArea {
+                                        anchors.fill: parent; cursorShape: Qt.PointingHandCursor
+                                        onClicked: {
+                                            if (!rootContext) return;
+                                            rootContext.gameSleepGuardEnabled = !rootContext.gameSleepGuardEnabled;
+                                            tab3.refreshSleepBlockers();
+                                            if (soundContext) soundContext.play(themeContext.soundClick);
+                                        }
+                                    }
+                                }
+                            }
                             Repeater {
                                 model: tab3.sleepBlockerList
                                 Rectangle {
                                     required property var modelData
                                     width: parent.width; height: 20; radius: 5; color: "#18181b"
                                     Row {
-                                        anchors.fill: parent; anchors.leftMargin: 6; spacing: 6
+                                        anchors.fill: parent; anchors.leftMargin: 6; anchors.rightMargin: 6; spacing: 6
                                         Text { text: modelData.icon; font.pixelSize: 10; anchors.verticalCenter: parent.verticalCenter }
                                         Rectangle {
+                                            id: tagPill
                                             width: tagT.implicitWidth + 8; height: 14; radius: 3; color: "#27272a"; anchors.verticalCenter: parent.verticalCenter
                                             Text { id: tagT; anchors.centerIn: parent; text: modelData.tag; color: modelData.col; font.pixelSize: 8; font.bold: true }
                                         }
-                                        Text { text: modelData.title; color: "#e4e4e7"; font.pixelSize: 9; width: 180; elide: Text.ElideRight; anchors.verticalCenter: parent.verticalCenter }
+                                        Text {
+                                            text: modelData.title
+                                            color: "#e4e4e7"; font.pixelSize: 9
+                                            width: Math.max(80, parent.width - tagPill.width - 28)
+                                            elide: Text.ElideRight
+                                            anchors.verticalCenter: parent.verticalCenter
+                                        }
                                     }
                                 }
                             }

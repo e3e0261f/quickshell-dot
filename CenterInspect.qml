@@ -4,7 +4,6 @@ import Quickshell
 import Quickshell.Wayland
 import Quickshell.Io
 import Quickshell.Services.SystemTray
-import "./tabs"
 
 PanelWindow {
     id: centerWin
@@ -585,7 +584,7 @@ PanelWindow {
                     SafeLoader {
                         width: contentArea.width
                         cardTitle: "巡天時序"
-                        source: centerWin.activeTab === 0 ? Qt.resolvedUrl("./tabs/Tab0_Time.qml") : ""
+                        source: centerWin.activeTab === 0 ? Qt.resolvedUrl("tabs/Tab0_Time.qml") : ""
                         active: centerWin.activeTab === 0
                         rootContext: centerWin.rootContext
                         themeContext: centerWin.themeContext
@@ -601,7 +600,7 @@ PanelWindow {
                     SafeLoader {
                         width: contentArea.width
                         cardTitle: "遊戲作戰"
-                        source: centerWin.activeTab === 1 ? Qt.resolvedUrl("./tabs/Tab1_Combat.qml") : ""
+                        source: centerWin.activeTab === 1 ? Qt.resolvedUrl("tabs/Tab1_Combat.qml") : ""
                         active: centerWin.activeTab === 1
                         rootContext: centerWin.rootContext
                         themeContext: centerWin.themeContext
@@ -617,7 +616,7 @@ PanelWindow {
                     SafeLoader {
                         width: contentArea.width
                         cardTitle: "網絡工坊"
-                        source: centerWin.activeTab === 2 ? Qt.resolvedUrl("./tabs/Tab2_Net.qml") : ""
+                        source: centerWin.activeTab === 2 ? Qt.resolvedUrl("tabs/Tab2_Net.qml") : ""
                         active: centerWin.activeTab === 2
                         rootContext: centerWin.rootContext
                         themeContext: centerWin.themeContext
@@ -633,7 +632,7 @@ PanelWindow {
                     SafeLoader {
                         width: contentArea.width
                         cardTitle: "系統中樞"
-                        source: centerWin.activeTab === 3 ? Qt.resolvedUrl("./tabs/Tab3_System.qml") : ""
+                        source: centerWin.activeTab === 3 ? Qt.resolvedUrl("tabs/Tab3_System.qml") : ""
                         active: centerWin.activeTab === 3
                         rootContext: centerWin.rootContext
                         themeContext: centerWin.themeContext

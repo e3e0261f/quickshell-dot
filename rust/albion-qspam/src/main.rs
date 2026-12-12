@@ -222,6 +222,7 @@ fn main() -> std::io::Result<()> {
     let mut initial_delay_ms = DEFAULT_INITIAL_DELAY_MS;
     let mut spam_interval_ms = DEFAULT_SPAM_INTERVAL_MS;
     let mut raw_keys: Vec<String> = Vec::new();
+    let mut keys_explicit = false;
 
     let mut i = 1;
     while i < args.len() {
@@ -265,6 +266,7 @@ fn main() -> std::io::Result<()> {
             "--keys" => {
                 i += 1;
                 if i < args.len() {
+                    keys_explicit = true;
                     raw_keys.extend(args[i].split(',').map(|s| s.to_string()));
                 } else {
                     eprintln!("錯誤: --keys 需要指定按鍵列表");
@@ -277,14 +279,15 @@ fn main() -> std::io::Result<()> {
                 std::process::exit(1);
             }
             arg => {
+                keys_explicit = true;
                 raw_keys.extend(arg.split(',').map(|s| s.to_string()));
             }
         }
         i += 1;
     }
 
-    // 相容舊版無參數啟動（預設為 q）
-    if raw_keys.is_empty() {
+    // 相容舊版無參數啟動（僅在完全未指定按鍵參數時預設 q）
+    if !keys_explicit && raw_keys.is_empty() {
         raw_keys.push("q".to_string());
     }
 
@@ -437,7 +440,7 @@ fn main() -> std::io::Result<()> {
             continue;
         }
         let is_pure_kbd = dev.supported_keys().map_or(false, |s| {
-            s.contains(KeyCode::KEY_Q)
+            (s.contains(KeyCode::KEY_Q) || s.contains(KeyCode::KEY_SPACE))
                 && s.contains(KeyCode::KEY_ENTER)
                 && !s.contains(KeyCode::BTN_LEFT)
         });

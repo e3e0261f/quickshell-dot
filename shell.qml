@@ -135,6 +135,38 @@ ShellRoot {
     property int inputCooldownSec: idleMon.isIdle ? 0 : 2
     property var activeAudioStreams: []
     property bool hasMediaBlocker: false
+    property bool gameSleepGuardEnabled: true
+    property bool hasGamepadBlocker: false
+    property string gamepadBlockerText: ""
+    property int gamepadConnectedCount: 0
+    property bool hasGameProcessBlocker: false
+    property string gameProcessBlockerText: ""
+    property string gameProcessApi: ""
+    property bool hasGpuBlocker: false
+    property int gpuUsagePercent: 0
+    property bool hasGameModeBlocker: false
+    readonly property bool hasGamingBlocker: root.gameSleepGuardEnabled && (root.hasGamepadBlocker || root.hasGameProcessBlocker || root.hasGpuBlocker || root.hasGameModeBlocker)
+
+    function resetGameGuardState() {
+        root.hasGamepadBlocker = false;
+        root.gamepadBlockerText = "";
+        root.gamepadConnectedCount = 0;
+        root.hasGameProcessBlocker = false;
+        root.gameProcessBlockerText = "";
+        root.gameProcessApi = "";
+        root.hasGpuBlocker = false;
+        root.gpuUsagePercent = 0;
+        root.hasGameModeBlocker = false;
+    }
+
+    onGameSleepGuardEnabledChanged: {
+        if (!root.gameSleepGuardEnabled) {
+            root.resetGameGuardState();
+            root.gameGuardUsingFallback = false;
+        }
+        appendCombatLog("SLEEP", "遊戲/手柄/顯卡防休眠 -> " + (root.gameSleepGuardEnabled ? "ON" : "OFF"));
+        if (root.coordsLoaded) saveCoords();
+    }
 
     property int systemVolume: 50
     property bool systemMuted: false
@@ -412,8 +444,18 @@ ShellRoot {
     property bool autoClickerEnabled: false
     property string clickerButtonCode: "0xC1"
     property bool autoQActive: false
+    property bool qspamEmitFirst: true
+    property bool qspamRestartPending: false
     property var spamKeys: ["q"]
     property bool cursorReturnEnabled: true
+
+    onQspamEmitFirstChanged: {
+        appendCombatLog("QSPAM", "首擊補發 (--emit-first) -> " + (root.qspamEmitFirst ? "ON" : "OFF (純原生直通首擊)"));
+        if (root.autoQActive && root.sanitizeSpamKeys(root.spamKeys).length > 0) {
+            launchQSpam();
+        }
+        if (root.coordsLoaded) saveCoords();
+    }
 
     function normalizeSpamKey(raw) {
         var k = String(raw || "").trim().toLowerCase();
@@ -477,14 +519,17 @@ ShellRoot {
             var cur = normalizeSpamKey(root.spamKeys[i]);
             if (cur && cur !== k) next.push(cur);
         }
-        if (next.length === 0) {
-            appendCombatLog("QSPAM", "⚠️ 至少需保留 1 個連發按鍵");
-            return;
-        }
         root.spamKeys = next;
         saveCoords();
-        appendCombatLog("QSPAM", "已移除連發按鍵 [" + k + "] -> [" + root.spamKeys.join(", ") + "]");
-        if (root.autoQActive) launchQSpam();
+        appendCombatLog("QSPAM", "已移除連發按鍵 [" + k + "] -> [" + (root.spamKeys.length > 0 ? root.spamKeys.join(", ") : "空") + "]");
+        if (root.autoQActive) {
+            if (next.length > 0) {
+                launchQSpam();
+            } else {
+                stopQSpamNow();
+            }
+        }
+        releaseOrphanBareBinds(k);
     }
 
     function toggleSpamKey(keyName) {
@@ -499,14 +544,14 @@ ShellRoot {
 
     function setSpamKeysFromText(rawText) {
         var next = sanitizeSpamKeys(String(rawText || "").split(/[\s,]+/));
-        if (next.length === 0) {
-            appendCombatLog("QSPAM", "⚠️ 無有效按鍵，維持原設定: [" + root.spamKeys.join(", ") + "]");
-            return;
-        }
         root.spamKeys = next;
         saveCoords();
-        appendCombatLog("QSPAM", "連發按鍵列表 -> [" + root.spamKeys.join(", ") + "]");
-        if (root.autoQActive) launchQSpam();
+        appendCombatLog("QSPAM", "連發按鍵列表 -> [" + (root.spamKeys.length > 0 ? root.spamKeys.join(", ") : "空") + "]");
+        if (root.autoQActive) {
+            if (next.length > 0) launchQSpam();
+            else stopQSpamNow();
+        }
+        releaseOrphanBareBinds("");
     }
 
     property var zPoints: [
@@ -701,7 +746,7 @@ ShellRoot {
                 root.inputCooldownSec -= 1;
             }
 
-            if (root.caffeineActive || !root.isUserIdle || root.hasMediaBlocker) {
+            if (root.caffeineActive || !root.isUserIdle || root.hasMediaBlocker || root.hasGamingBlocker) {
                 root.sleepCountdown = root.sleepMinutes * 60;
             } else if (root.sleepCountdown > 0) {
                 root.sleepCountdown -= 1;
@@ -712,7 +757,7 @@ ShellRoot {
         }
     }
 
-    // 睡眠空閒檢測 (忽略瀏覽器/遊戲 idle-inhibit 鎖，僅檢測真實鍵鼠活動)
+    // 睡眠空閒檢測 (忽略瀏覽器/遊戲 idle-inhibit 鎖，結合鍵鼠、媒體、手柄與顯卡3D/遊戲檢測)
     IdleMonitor {
         id: idleMon
         timeout: 2
@@ -721,7 +766,7 @@ ShellRoot {
             root.isUserIdle = idleMon.isIdle;
             root.inputCooldownSec = idleMon.isIdle ? 0 : 2;
             if (root.inspectMode) {
-                appendCombatLog("SLEEP", "IdleMonitor -> isIdle=" + idleMon.isIdle + " hasMedia=" + root.hasMediaBlocker);
+                appendCombatLog("SLEEP", "IdleMonitor -> isIdle=" + idleMon.isIdle + " hasMedia=" + root.hasMediaBlocker + " hasGame=" + root.hasGamingBlocker);
             }
         }
     }
@@ -868,8 +913,10 @@ ShellRoot {
             "autoClicker": root.autoClickerEnabled,
             "spamKeys": root.spamKeys,
             "autoQ": root.autoQActive,
+            "qspamEmitFirst": root.qspamEmitFirst,
             "caffeine": root.caffeineActive,
             "sleepMinutes": root.sleepMinutes,
+            "gameSleepGuardEnabled": root.gameSleepGuardEnabled,
             "boostGlow": root.boostGlow,
             "chimeEnabled": root.chimeEnabled,
             "alarmEnabled": root.alarmEnabled,
@@ -960,15 +1007,16 @@ ShellRoot {
                         }
                         if (obj.snap !== undefined) root.cursorReturnEnabled = !!obj.snap;
                         if (obj.clickerBtn) root.clickerButtonCode = String(obj.clickerBtn);
-                        if (obj.spamKeys && obj.spamKeys.length > 0) {
-                            var loadedKeys = root.sanitizeSpamKeys(obj.spamKeys);
-                            if (loadedKeys.length > 0) root.spamKeys = loadedKeys;
+                        if (Array.isArray(obj.spamKeys)) {
+                            root.spamKeys = root.sanitizeSpamKeys(obj.spamKeys);
                         }
+                        if (obj.qspamEmitFirst !== undefined) root.qspamEmitFirst = !!obj.qspamEmitFirst;
                         if (obj.caffeine !== undefined) root.caffeineActive = !!obj.caffeine;
                         if (obj.sleepMinutes !== undefined && obj.sleepMinutes >= 1) {
                             root.sleepMinutes = Number(obj.sleepMinutes);
                             root.sleepCountdown = root.sleepMinutes * 60;
                         }
+                        if (obj.gameSleepGuardEnabled !== undefined) root.gameSleepGuardEnabled = !!obj.gameSleepGuardEnabled;
                         if (obj.boostGlow !== undefined) root.boostGlow = !!obj.boostGlow;
                         if (obj.chimeEnabled !== undefined) root.chimeEnabled = !!obj.chimeEnabled;
                         if (obj.alarmEnabled !== undefined) root.alarmEnabled = !!obj.alarmEnabled;
@@ -1012,6 +1060,7 @@ ShellRoot {
                 if (needCreate) {
                     root.flushSaveCoords();
                 }
+                root.releaseOrphanBareBinds("");
             }
         }
     }
@@ -1074,13 +1123,23 @@ ShellRoot {
     readonly property string clickerBinPath: Qt.resolvedUrl("albion-clicker").toString().replace(/^file:\/\//, "")
     readonly property string qspamBinPath: Qt.resolvedUrl("albion-qspam").toString().replace(/^file:\/\//, "")
     readonly property string qspamRustBinPath: Qt.resolvedUrl("rust/albion-qspam/target/release/albion-qspam").toString().replace(/^file:\/\//, "")
+    readonly property string qspamWorkspaceBinPath: Qt.resolvedUrl("rust/target/release/albion-qspam").toString().replace(/^file:\/\//, "")
     readonly property string qspamRustSrcPath: Qt.resolvedUrl("rust/albion-qspam/src/main.rs").toString().replace(/^file:\/\//, "")
+    readonly property string qspamRustManifestPath: Qt.resolvedUrl("rust/albion-qspam/Cargo.toml").toString().replace(/^file:\/\//, "")
     readonly property string ptmBinPath: Qt.resolvedUrl("albion-ptm").toString().replace(/^file:\/\//, "")
     readonly property string ptmRustBinPath: Qt.resolvedUrl("rust/albion-ptm/target/release/albion-ptm").toString().replace(/^file:\/\//, "")
+    readonly property string ptmWorkspaceBinPath: Qt.resolvedUrl("rust/target/release/albion-ptm").toString().replace(/^file:\/\//, "")
     readonly property string ptmRustSrcPath: Qt.resolvedUrl("rust/albion-ptm/src/main.rs").toString().replace(/^file:\/\//, "")
     readonly property string ptmRustManifestPath: Qt.resolvedUrl("rust/albion-ptm/Cargo.toml").toString().replace(/^file:\/\//, "")
     readonly property string recorderBinPath: Qt.resolvedUrl("albion-recorder").toString().replace(/^file:\/\//, "")
     readonly property string recorderRustBinPath: Qt.resolvedUrl("rust/albion-recorder/target/release/albion-recorder").toString().replace(/^file:\/\//, "")
+    readonly property string recorderWorkspaceBinPath: Qt.resolvedUrl("rust/target/release/albion-recorder").toString().replace(/^file:\/\//, "")
+    readonly property string gameGuardBinPath: Qt.resolvedUrl("albion-gameguard").toString().replace(/^file:\/\//, "")
+    readonly property string gameGuardRustBinPath: Qt.resolvedUrl("rust/albion-gameguard/target/release/albion-gameguard").toString().replace(/^file:\/\//, "")
+    readonly property string gameGuardWorkspaceBinPath: Qt.resolvedUrl("rust/target/release/albion-gameguard").toString().replace(/^file:\/\//, "")
+    readonly property string gameGuardRustSrcPath: Qt.resolvedUrl("rust/albion-gameguard/src/main.rs").toString().replace(/^file:\/\//, "")
+    readonly property string gameGuardRustManifestPath: Qt.resolvedUrl("rust/albion-gameguard/Cargo.toml").toString().replace(/^file:\/\//, "")
+    property bool gameGuardUsingFallback: false
 
     property var combatDebugLogs: []
     property bool clickerRunningReal: autoClickerRunner.running
@@ -1111,7 +1170,7 @@ ShellRoot {
 
     Process {
         id: startupCleanupProc
-        command: ["sh", "-c", "rm -f /tmp/q_spam_enabled /tmp/clicker_enabled /tmp/netmon_pin; pkill -x albion-qspam 2>/dev/null || true; pkill -x albion-clicker 2>/dev/null || true; pkill -x albion-ptm 2>/dev/null || true; pkill -x albion-recorder 2>/dev/null || true; pkill -x focus-netmon 2>/dev/null || true; pkill -f '[s]leep_guard.sh' 2>/dev/null || true; " + root.ptmMuteShellCmd(false)]
+        command: ["sh", "-c", "rm -f /tmp/q_spam_enabled /tmp/clicker_enabled /tmp/netmon_pin; pkill -x albion-qspam 2>/dev/null || true; pkill -x albion-clicker 2>/dev/null || true; pkill -x albion-ptm 2>/dev/null || true; pkill -x albion-recorder 2>/dev/null || true; pkill -x albion-gameguard 2>/dev/null || true; pkill -x focus-netmon 2>/dev/null || true; pkill -f '[s]leep_guard.sh' 2>/dev/null || true; " + root.ptmMuteShellCmd(false)]
         onExited: {
             loadCoordsProc.running = false;
             loadCoordsProc.running = true;
@@ -1149,10 +1208,12 @@ ShellRoot {
         command: [
             "sh", "-c",
             "echo \"SHELL_DIR=$(dirname " + JSON.stringify(root.clickerBinPath) + ")\"; " +
-            "ls -la " + JSON.stringify(root.clickerBinPath) + " " + JSON.stringify(root.qspamBinPath) + " " + JSON.stringify(root.ptmBinPath) + " " + JSON.stringify(root.recorderBinPath) + " \"$HOME/.config/quickshell/albion-clicker\" \"$HOME/.config/quickshell/albion-qspam\" \"$HOME/.config/quickshell/albion-ptm\" \"$HOME/.config/quickshell/albion-recorder\" 2>&1; " +
+            "ls -la " + JSON.stringify(root.clickerBinPath) + " " + JSON.stringify(root.qspamBinPath) + " " + JSON.stringify(root.ptmBinPath) + " " + JSON.stringify(root.recorderBinPath) + " " + JSON.stringify(root.gameGuardBinPath) + " \"$HOME/.config/quickshell/albion-clicker\" \"$HOME/.config/quickshell/albion-qspam\" \"$HOME/.config/quickshell/albion-ptm\" \"$HOME/.config/quickshell/albion-recorder\" \"$HOME/.config/quickshell/albion-gameguard\" 2>&1; " +
             "echo \"LOCK_CLICKER=$( [ -e /tmp/clicker_enabled ] && echo YES || echo NO ) BTN=$(cat /tmp/clicker_btn 2>/dev/null || echo unset) LOCK_Q=$( [ -e /tmp/q_spam_enabled ] && echo YES || echo NO )\"; " +
             "ls -la /dev/uinput /tmp/.ydotool_socket \"${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/.ydotool_socket\" 2>&1; " +
-            "pgrep -af 'ydotoold|albion-clicker|albion-qspam|albion-ptm|albion-recorder' 2>&1 || echo 'NO_DAEMON_RUNNING'"
+            "pgrep -af 'ydotoold|albion-clicker|albion-qspam|albion-ptm|albion-recorder|albion-gameguard|keyd|kanata|xremap' 2>&1 || echo 'NO_DAEMON_RUNNING'; " +
+            "hyprctl binds -j 2>/dev/null | grep -o '\"key\":\"[^\"]*\"' | head -n 20 || true; " +
+            "grep -RnE '(^[[:space:]]*bind[a-z]*[[:space:]]*=[[:space:]]*,[[:space:]]*[a-zA-Z0-9:]+|hl\\.bind[[:space:]]*\\([[:space:]]*['\\''\"][[:space:]]*[a-zA-Z0-9:]+[[:space:]]*['\\''\"])' \"${XDG_CONFIG_HOME:-$HOME/.config}/hypr\" 2>/dev/null | head -n 15 || true"
         ]
         stdout: SplitParser {
             onRead: function(line) {
@@ -1191,43 +1252,210 @@ ShellRoot {
         if (root.coordsLoaded) saveCoords();
     }
 
-    function launchQSpam() {
-        var cleanKeys = root.sanitizeSpamKeys(root.spamKeys);
-        var keysArg = cleanKeys.length > 0 ? cleanKeys.join(",") : "q";
+    property string pendingBindReleaseKey: ""
 
+    function releaseOrphanBareBinds(justRemovedKey) {
+        root.pendingBindReleaseKey = root.normalizeSpamKey(justRemovedKey);
+        hyprBindAuditProc.running = false;
+        hyprBindAuditProc.running = true;
+    }
+
+    Process {
+        id: hyprBindAuditProc
+        command: ["sh", "-c", "hyprctl binds -j 2>/dev/null || echo '[]'"]
+        stdout: StdioCollector {
+            onStreamFinished: {
+                var raw = text.trim();
+                if (!raw || raw === "[]") return;
+                try {
+                    var binds = JSON.parse(raw);
+                    if (!Array.isArray(binds)) return;
+                    var toUnbind = [];
+                    var seenUnbind = {};
+                    var removedTarget = root.pendingBindReleaseKey;
+                    for (var i = 0; i < binds.length; i++) {
+                        var b = binds[i];
+                        if (!b || b.modmask !== 0 || b.mouse) continue;
+                        var sub = String(b.submap || "").trim();
+                        if (sub !== "") continue;
+                        var rawKey = String(b.key || "").trim();
+                        var kc = parseInt(b.keycode, 10) || 0;
+                        var norm = root.normalizeSpamKey(rawKey);
+                        if (!norm && kc === 24) norm = "q";
+                        var isTypingKey = /^[a-z0-9]$/.test(norm);
+                        var isJustRemoved = (removedTarget !== "" && norm === removedTarget);
+                        if (!isTypingKey && !isJustRemoved) continue;
+                        if (root.autoQActive && root.hasSpamKey(norm)) continue;
+                        var spec = rawKey !== "" ? rawKey : (kc > 0 ? ("code:" + kc) : norm);
+                        if (!spec || seenUnbind[spec]) continue;
+                        seenUnbind[spec] = true;
+                        toUnbind.push({
+                            "spec": spec,
+                            "kc": kc,
+                            "norm": norm,
+                            "disp": String(b.dispatcher || ""),
+                            "arg": String(b.arg || "")
+                        });
+                    }
+                    if (toUnbind.length > 0) {
+                        var cmds = [];
+                        var checkKeys = [];
+                        for (var j = 0; j < toUnbind.length; j++) {
+                            var item = toUnbind[j];
+                            root.appendCombatLog(
+                                "QSPAM-UNBIND",
+                                "🔓 偵測到 Hyprland 裸鍵攔截 [" + item.spec + "] (" + item.disp + " " + item.arg + ")，正在嘗試解除..."
+                            );
+                            var variants = [item.spec];
+                            if (variants.indexOf(item.spec.toLowerCase()) === -1) variants.push(item.spec.toLowerCase());
+                            if (variants.indexOf(item.spec.toUpperCase()) === -1) variants.push(item.spec.toUpperCase());
+                            if (item.kc > 0 && variants.indexOf("code:" + item.kc) === -1) variants.push("code:" + item.kc);
+                            for (var vi = 0; vi < variants.length; vi++) {
+                                var v = variants[vi];
+                                var luaCall = "hl.unbind(" + JSON.stringify(v) + ")";
+                                cmds.push("hyprctl eval " + JSON.stringify(luaCall) + " >/dev/null 2>&1 || true");
+                                cmds.push("hyprctl keyword unbind " + JSON.stringify("," + v) + " >/dev/null 2>&1 || true");
+                                cmds.push("hyprctl keyword unbind " + JSON.stringify(", " + v) + " >/dev/null 2>&1 || true");
+                            }
+                            if (checkKeys.indexOf(item.norm) === -1) checkKeys.push(item.norm);
+                        }
+                        cmds.push(
+                            "AFTER=$(hyprctl binds 2>/dev/null | awk 'BEGIN{m=-1;mo=0;s=\"\";k=\"\";d=\"\";a=\"\"} /^bind/{if(m==0&&mo==0&&s==\"\"&&(k!=\"\")) print k\"|\"d\"|\"a; m=-1;mo=0;s=\"\";k=\"\";d=\"\";a=\"\"} /^[[:space:]]*modmask:/{m=$2} /^[[:space:]]*mouse:/{mo=$2} /^[[:space:]]*submap:/{s=$2} /^[[:space:]]*key:/{k=$2} /^[[:space:]]*dispatcher:/{d=$2} /^[[:space:]]*arg:/{$1=\"\";sub(/^[[:space:]]+/,\"\");a=$0} END{if(m==0&&mo==0&&s==\"\"&&(k!=\"\")) print k\"|\"d\"|\"a}'); " +
+                            "if [ -n \"$AFTER\" ]; then echo \"STILL|$AFTER\"; else echo 'CLEARED|OK'; fi"
+                        );
+                        cmds.push(
+                            "grep -RnE '(^[[:space:]]*bind[a-z]*[[:space:]]*=[[:space:]]*,[[:space:]]*[a-zA-Z0-9:]+|hl\\.bind[[:space:]]*\\([[:space:]]*['\\''\"][[:space:]]*[a-zA-Z0-9:]+[[:space:]]*['\\''\"])' \"${XDG_CONFIG_HOME:-$HOME/.config}/hypr\" 2>/dev/null | head -n 8 || true"
+                        );
+                        hyprUnbindExecProc.command = ["sh", "-c", cmds.join("; ")];
+                        hyprUnbindExecProc.running = false;
+                        hyprUnbindExecProc.running = true;
+                    }
+                } catch(e) {
+                    // ignore non-Hyprland environment
+                }
+            }
+        }
+    }
+
+    Process {
+        id: hyprUnbindExecProc
+        stdout: SplitParser {
+            onRead: function(line) {
+                var s = String(line).trim();
+                if (!s) return;
+                if (s === "CLEARED|OK") {
+                    root.appendCombatLog("QSPAM-UNBIND", "✅ 已確認 Hyprland 裸鍵綁定已清除，原生按鍵應已恢復");
+                    return;
+                }
+                if (s.indexOf("STILL|") === 0) {
+                    root.appendCombatLog("QSPAM-ERR", "⚠️ 動態解除後 Hyprland 仍保留裸鍵綁定（請至配置檔移除）: " + s.slice(6));
+                    return;
+                }
+                root.appendCombatLog("HYPR-CONF", "⚠️ Hyprland 配置檔仍有裸鍵綁定（請刪除以免重載後再攔截）: " + s);
+            }
+        }
+    }
+
+    function stopQSpamNow() {
+        root.qspamRestartPending = false;
+        qspamRestartTimer.stop();
         autoQRunner.running = false;
+        qspamKillProc.running = false;
+        qspamKillProc.running = true;
+    }
+
+    function startQSpamProcessNow() {
+        var cleanKeys = root.sanitizeSpamKeys(root.spamKeys);
+        if (cleanKeys.length === 0) {
+            root.appendCombatLog("QSPAM", "⚠️ 尚未設定連發按鍵，已暫停連發（點擊「+」即可自由設定按鍵）");
+            stopQSpamNow();
+            return;
+        }
+        var keysArg = cleanKeys.join(",");
+        var emitFlag = root.qspamEmitFirst ? "--emit-first" : "--no-emit-first";
+
         autoQRunner.command = [
             "sh", "-c",
-            "export PATH=\"$PATH:/run/current-system/sw/bin:/etc/profiles/per-user/$USER/bin:$HOME/.nix-profile/bin\"; " +
+            "export PATH=\"$PATH:$HOME/.cargo/bin:/run/current-system/sw/bin:/etc/profiles/per-user/$USER/bin:$HOME/.nix-profile/bin\"; " +
             "pkill -x albion-qspam 2>/dev/null || true; " +
             "touch /tmp/q_spam_enabled && " +
             "BIN=''; " +
-            "for cand in " + JSON.stringify(root.qspamRustBinPath) + " \"$HOME/.config/quickshell/rust/albion-qspam/target/release/albion-qspam\" " + JSON.stringify(root.qspamBinPath) + " \"$HOME/.config/quickshell/albion-qspam\"; do " +
+            "for cand in " + JSON.stringify(root.qspamWorkspaceBinPath) + " " + JSON.stringify(root.qspamRustBinPath) + " \"$HOME/.config/quickshell/rust/target/release/albion-qspam\" \"$HOME/.config/quickshell/rust/albion-qspam/target/release/albion-qspam\" " + JSON.stringify(root.qspamBinPath) + " \"$HOME/.config/quickshell/albion-qspam\"; do " +
             "  if [ -e \"$cand\" ]; then " +
             "    [ -x \"$cand\" ] || chmod +x \"$cand\" 2>/dev/null || true; " +
             "    if [ -x \"$cand\" ] && grep -qa 'no_grab_passthrough' \"$cand\" 2>/dev/null; then BIN=\"$cand\"; break; fi; " +
             "  fi; " +
             "done; " +
+            "SRC=''; for s in " + JSON.stringify(root.qspamRustSrcPath) + " \"$HOME/.config/quickshell/rust/albion-qspam/src/main.rs\"; do if [ -f \"$s\" ]; then SRC=\"$s\"; break; fi; done; " +
+            "TOML=''; for m in " + JSON.stringify(root.qspamRustManifestPath) + " \"$HOME/.config/quickshell/rust/albion-qspam/Cargo.toml\"; do if [ -f \"$m\" ]; then TOML=\"$m\"; break; fi; done; " +
+            "if [ -n \"$SRC\" ] && [ -n \"$TOML\" ] && { [ -z \"$BIN\" ] || [ \"$SRC\" -nt \"$BIN\" ]; }; then " +
+            "  if command -v cargo >/dev/null 2>&1; then " +
+            "    echo 'INFO|building_qspam'; " +
+            "    if cargo build --release --manifest-path \"$TOML\" >/tmp/albion_qspam_build.log 2>&1; then " +
+            "      NEW_BIN=''; " +
+            "      for nb in \"$(dirname \"$TOML\")/target/release/albion-qspam\" \"$(dirname \"$(dirname \"$TOML\")\")/target/release/albion-qspam\"; do " +
+            "        if [ -x \"$nb\" ]; then NEW_BIN=\"$nb\"; break; fi; " +
+            "      done; " +
+            "      if [ -n \"$NEW_BIN\" ]; then " +
+            "        BIN=\"$NEW_BIN\"; " +
+            "        cp -f \"$NEW_BIN\" " + JSON.stringify(root.qspamBinPath) + " 2>/dev/null || true; " +
+            "      fi; " +
+            "    else " +
+            "      echo \"ERR|cargo_build_failed:$(tail -n 1 /tmp/albion_qspam_build.log 2>/dev/null)\"; " +
+            "    fi; " +
+            "  fi; " +
+            "fi; " +
             "if [ -n \"$BIN\" ]; then " +
-            "  echo \"LAUNCH $BIN --flag /tmp/q_spam_enabled --emit-first --delay 180 --keys $1\"; " +
-            "  exec \"$BIN\" --flag /tmp/q_spam_enabled --emit-first --delay 180 --keys \"$1\" 2>&1; " +
+            "  echo \"LAUNCH $BIN --flag /tmp/q_spam_enabled $2 --delay 180 --keys $1\"; " +
+            "  exec \"$BIN\" --flag /tmp/q_spam_enabled \"$2\" --delay 180 --keys \"$1\" 2>&1; " +
             "fi; " +
             "echo 'ERR|no_rust_qspam_binary'; " +
             "exit 127",
-            "_", keysArg
+            "_", keysArg, emitFlag
         ];
         autoQRunner.running = true;
     }
 
+    function launchQSpam() {
+        var cleanKeys = root.sanitizeSpamKeys(root.spamKeys);
+        if (cleanKeys.length === 0) {
+            stopQSpamNow();
+            return;
+        }
+        if (autoQRunner.running) {
+            root.qspamRestartPending = true;
+            autoQRunner.running = false;
+            qspamRestartTimer.restart();
+            return;
+        }
+        root.qspamRestartPending = false;
+        qspamRestartTimer.stop();
+        startQSpamProcessNow();
+    }
+
+    Timer {
+        id: qspamRestartTimer
+        interval: 90
+        repeat: false
+        onTriggered: {
+            if (!root.autoQActive || !root.qspamRestartPending) return;
+            if (!autoQRunner.running) {
+                root.qspamRestartPending = false;
+                root.startQSpamProcessNow();
+            } else {
+                qspamRestartTimer.restart();
+            }
+        }
+    }
+
     onAutoQActiveChanged: {
-        appendCombatLog("QSPAM", "開關切換 -> " + (autoQActive ? "ON" : "OFF") + " (按鍵=" + root.spamKeys.join(",") + ")");
+        appendCombatLog("QSPAM", "開關切換 -> " + (autoQActive ? "ON" : "OFF") + " (按鍵=" + (root.spamKeys.length > 0 ? root.spamKeys.join(",") : "空") + ")");
         if (autoQActive) {
             launchQSpam();
         } else {
-            autoQRunner.running = false;
-            qspamKillProc.running = false;
-            qspamKillProc.running = true;
+            stopQSpamNow();
         }
+        releaseOrphanBareBinds("");
         if (root.coordsLoaded) saveCoords();
     }
 
@@ -1280,9 +1508,15 @@ ShellRoot {
 
     Process {
         id: autoQRunner
-        onStarted: root.appendCombatLog("QSPAM", "albion-qspam 已啟動 (keys=" + root.spamKeys.join(",") + ")")
+        onStarted: root.appendCombatLog("QSPAM", "albion-qspam 已啟動 (keys=" + root.spamKeys.join(",") + ", emitFirst=" + root.qspamEmitFirst + ")")
         onExited: function(code, status) {
             root.appendCombatLog("QSPAM", "進程退出 code=" + code + " status=" + status);
+            if (root.autoQActive && root.qspamRestartPending) {
+                root.qspamRestartPending = false;
+                qspamRestartTimer.stop();
+                root.startQSpamProcessNow();
+                return;
+            }
             if (root.autoQActive && code !== 0) {
                 root.appendCombatLog("QSPAM", "⚠️ albion-qspam 異常退出，請查看上方日誌或點擊「🩺 診斷環境」");
             }
@@ -1291,6 +1525,10 @@ ShellRoot {
             onRead: function(line) {
                 var s = String(line).trim();
                 if (!s) return;
+                if (s === "INFO|building_qspam") {
+                    root.appendCombatLog("QSPAM", "⏳ 檢測到 albion-qspam 原始碼更新，正在自動編譯...");
+                    return;
+                }
                 if (s === "ERR|no_rust_qspam_binary") {
                     root.appendCombatLog("QSPAM-ERR", "⚠️ 未找到新版 Rust 二進制 albion-qspam，請執行: cd ~/.config/quickshell/rust/albion-qspam && cargo build --release && cp target/release/albion-qspam ../../");
                     return;
@@ -1400,7 +1638,7 @@ ShellRoot {
             "export PATH=\"$PATH:$HOME/.cargo/bin:/run/current-system/sw/bin:/etc/profiles/per-user/$USER/bin:$HOME/.nix-profile/bin\"; " +
             "pkill -x albion-ptm 2>/dev/null || true; " +
             "BIN=''; " +
-            "for cand in " + JSON.stringify(root.ptmRustBinPath) + " \"$HOME/.config/quickshell/rust/albion-ptm/target/release/albion-ptm\" " + JSON.stringify(root.ptmBinPath) + " \"$HOME/.config/quickshell/albion-ptm\"; do " +
+            "for cand in " + JSON.stringify(root.ptmWorkspaceBinPath) + " " + JSON.stringify(root.ptmRustBinPath) + " \"$HOME/.config/quickshell/rust/target/release/albion-ptm\" \"$HOME/.config/quickshell/rust/albion-ptm/target/release/albion-ptm\" " + JSON.stringify(root.ptmBinPath) + " \"$HOME/.config/quickshell/albion-ptm\"; do " +
             "  if [ -e \"$cand\" ]; then " +
             "    [ -x \"$cand\" ] || chmod +x \"$cand\" 2>/dev/null || true; " +
             "    if [ -x \"$cand\" ]; then BIN=\"$cand\"; break; fi; " +
@@ -1412,8 +1650,11 @@ ShellRoot {
             "  if command -v cargo >/dev/null 2>&1; then " +
             "    echo 'INFO|building_ptm'; " +
             "    if cargo build --release --manifest-path \"$TOML\" >/tmp/albion_ptm_build.log 2>&1; then " +
-            "      NEW_BIN=\"$(dirname \"$TOML\")/target/release/albion-ptm\"; " +
-            "      if [ -x \"$NEW_BIN\" ]; then " +
+            "      NEW_BIN=''; " +
+            "      for nb in \"$(dirname \"$TOML\")/target/release/albion-ptm\" \"$(dirname \"$(dirname \"$TOML\")\")/target/release/albion-ptm\"; do " +
+            "        if [ -x \"$nb\" ]; then NEW_BIN=\"$nb\"; break; fi; " +
+            "      done; " +
+            "      if [ -n \"$NEW_BIN\" ]; then " +
             "        BIN=\"$NEW_BIN\"; " +
             "        cp -f \"$NEW_BIN\" " + JSON.stringify(root.ptmBinPath) + " 2>/dev/null || true; " +
             "      fi; " +
@@ -1565,6 +1806,166 @@ ShellRoot {
         }
     }
 
+    // 智慧遊戲 / 手柄 / GPU 3D (OpenGL / Vulkan) 防休眠守衛
+    Process {
+        id: gameGuardRunner
+        running: root.gameSleepGuardEnabled && root.coordsLoaded
+        command: [
+            "sh", "-c",
+            "export PATH=\"$PATH:$HOME/.cargo/bin:/run/current-system/sw/bin:/etc/profiles/per-user/$USER/bin:$HOME/.nix-profile/bin\"; " +
+            "pkill -x albion-gameguard 2>/dev/null || true; " +
+            "BIN=''; " +
+            "for cand in " + JSON.stringify(root.gameGuardRustBinPath) + " " + JSON.stringify(root.gameGuardWorkspaceBinPath) + " \"$HOME/.config/quickshell/rust/albion-gameguard/target/release/albion-gameguard\" \"$HOME/.config/quickshell/rust/target/release/albion-gameguard\" " + JSON.stringify(root.gameGuardBinPath) + " \"$HOME/.config/quickshell/albion-gameguard\"; do " +
+            "  if [ -e \"$cand\" ]; then " +
+            "    [ -x \"$cand\" ] || chmod +x \"$cand\" 2>/dev/null || true; " +
+            "    if [ -x \"$cand\" ]; then BIN=\"$cand\"; break; fi; " +
+            "  fi; " +
+            "done; " +
+            "SRC=''; for s in " + JSON.stringify(root.gameGuardRustSrcPath) + " \"$HOME/.config/quickshell/rust/albion-gameguard/src/main.rs\"; do if [ -f \"$s\" ]; then SRC=\"$s\"; break; fi; done; " +
+            "TOML=''; for m in " + JSON.stringify(root.gameGuardRustManifestPath) + " \"$HOME/.config/quickshell/rust/albion-gameguard/Cargo.toml\"; do if [ -f \"$m\" ]; then TOML=\"$m\"; break; fi; done; " +
+            "if [ -n \"$SRC\" ] && [ -n \"$TOML\" ] && { [ -z \"$BIN\" ] || [ \"$SRC\" -nt \"$BIN\" ]; }; then " +
+            "  if command -v cargo >/dev/null 2>&1; then " +
+            "    echo 'INFO|building_gameguard'; " +
+            "    if cargo build --release --manifest-path \"$TOML\" >/tmp/albion_gameguard_build.log 2>&1; then " +
+            "      NEW_BIN=''; " +
+            "      for nb in \"$(dirname \"$TOML\")/target/release/albion-gameguard\" \"$(dirname \"$(dirname \"$TOML\")\")/target/release/albion-gameguard\"; do " +
+            "        if [ -x \"$nb\" ]; then NEW_BIN=\"$nb\"; break; fi; " +
+            "      done; " +
+            "      if [ -n \"$NEW_BIN\" ]; then " +
+            "        BIN=\"$NEW_BIN\"; " +
+            "        cp -f \"$NEW_BIN\" " + JSON.stringify(root.gameGuardBinPath) + " 2>/dev/null || true; " +
+            "      fi; " +
+            "    else " +
+            "      echo \"ERR|cargo_build_failed:$(tail -n 1 /tmp/albion_gameguard_build.log 2>/dev/null)\"; " +
+            "    fi; " +
+            "  fi; " +
+            "fi; " +
+            "if [ -n \"$BIN\" ]; then exec \"$BIN\" 2>&1; fi; " +
+            "echo 'ERR|no_rust_gameguard_binary'; " +
+            "exit 127"
+        ]
+        onStarted: {
+            root.gameGuardUsingFallback = false;
+            root.appendCombatLog("GAMEGUARD", "albion-gameguard 已啟動（監控手柄 evdev + GPU 3D + OpenGL/Vulkan + GameMode）");
+        }
+        onExited: function(code, status) {
+            if (!root.gameSleepGuardEnabled) {
+                root.resetGameGuardState();
+                return;
+            }
+            root.appendCombatLog("GAMEGUARD", "albion-gameguard 退出 code=" + code + " status=" + status + "，啟用輕量回退探針");
+            root.gameGuardUsingFallback = true;
+            if (!gameGuardFallbackProc.running) gameGuardFallbackProc.running = true;
+        }
+        stdout: SplitParser {
+            onRead: function(line) {
+                var s = String(line).trim();
+                if (!s) return;
+                if (s === "INFO|building_gameguard") {
+                    root.appendCombatLog("GAMEGUARD", "⏳ 正在自動編譯 albion-gameguard...");
+                    return;
+                }
+                if (s === "ERR|no_rust_gameguard_binary") {
+                    root.appendCombatLog("GAMEGUARD", "未找到 albion-gameguard 二進制，已切換輕量 GPU/遊戲回退探測（可執行 deploy.sh 啟用完整手柄監控）");
+                    root.gameGuardUsingFallback = true;
+                    return;
+                }
+                if (s.indexOf("ERR|") === 0) {
+                    root.appendCombatLog("GAMEGUARD-ERR", s);
+                    return;
+                }
+                if (s.indexOf("STATE|") === 0) {
+                    // STATE|any|pad_active|pad_name|pad_age_s|gpu_pct|gpu_active|game_active|game_name|game_api|gamemode|pad_count
+                    var p = s.split("|");
+                    if (p.length >= 12) {
+                        var padOn = p[2] === "1";
+                        var padNm = p[3] || "手柄控制器";
+                        var padAge = parseInt(p[4], 10) || 0;
+                        root.hasGamepadBlocker = padOn;
+                        root.gamepadBlockerText = padOn
+                            ? (padNm + (padAge > 0 ? (" · " + padAge + "s前操作 (15s保持)") : " · 實時輸入中"))
+                            : "";
+                        root.gpuUsagePercent = Math.max(0, Math.min(100, parseInt(p[5], 10) || 0));
+                        root.hasGpuBlocker = p[6] === "1";
+                        root.hasGameProcessBlocker = p[7] === "1";
+                        root.gameProcessBlockerText = p[8] || "";
+                        root.gameProcessApi = p[9] || "";
+                        root.hasGameModeBlocker = p[10] === "1";
+                        root.gamepadConnectedCount = parseInt(p[11], 10) || 0;
+                    }
+                }
+            }
+        }
+        stderr: SplitParser {
+            onRead: function(line) {
+                var s = String(line).trim();
+                if (s !== "") root.appendCombatLog("GAMEGUARD-ERR", s);
+            }
+        }
+    }
+
+    // 輕量回退探測：當系統未編譯 albion-gameguard 時，仍檢測 GPU 使用率、GameMode 與遊戲視窗/進程
+    Timer {
+        interval: 3000
+        running: root.gameSleepGuardEnabled && root.gameGuardUsingFallback && !gameGuardRunner.running
+        repeat: true
+        onTriggered: {
+            if (!gameGuardFallbackProc.running) gameGuardFallbackProc.running = true;
+        }
+    }
+
+    Process {
+        id: gameGuardFallbackProc
+        command: [
+            "sh", "-c",
+            "GPU=0; " +
+            "for f in /sys/class/drm/card*/device/gpu_busy_percent; do " +
+            "  [ -r \"$f\" ] && v=$(cat \"$f\" 2>/dev/null | tr -dc '0-9') && [ -n \"$v\" ] && [ \"$v\" -gt \"$GPU\" ] && GPU=$v; " +
+            "done; " +
+            "if [ \"$GPU\" -eq 0 ] && command -v nvidia-smi >/dev/null 2>&1; then " +
+            "  nv=$(nvidia-smi --query-gpu=utilization.gpu --format=csv,noheader,nounits 2>/dev/null | head -n1 | tr -dc '0-9'); " +
+            "  [ -n \"$nv\" ] && GPU=$nv; " +
+            "fi; " +
+            "GM=0; if command -v gamemoded >/dev/null 2>&1 && gamemoded -s 2>/dev/null | grep -q 'is active'; then GM=1; fi; " +
+            "CLS=''; FS=0; PID=''; " +
+            "if command -v hyprctl >/dev/null 2>&1; then " +
+            "  AW=$(hyprctl activewindow 2>/dev/null || true); " +
+            "  CLS=$(printf '%s\\n' \"$AW\" | awk -F'class: ' '/^[[:space:]]*class:/{print $2; exit}'); " +
+            "  FS=$(printf '%s\\n' \"$AW\" | awk -F'fullscreen: ' '/^[[:space:]]*fullscreen:/{print $2+0; exit}'); " +
+            "  PID=$(printf '%s\\n' \"$AW\" | awk -F'pid: ' '/^[[:space:]]*pid:/{print $2+0; exit}'); " +
+            "fi; " +
+            "GNAME=''; " +
+            "if [ -n \"$PID\" ] && [ -r \"/proc/$PID/maps\" ]; then " +
+            "  if grep -qE 'libvulkan|dxvk|vkd3d|d3d11\\.dll|d3d12\\.dll|libGL\\.so' \"/proc/$PID/maps\" 2>/dev/null; then " +
+            "    low=$(printf '%s' \"$CLS\" | tr '[:upper:]' '[:lower:]'); " +
+            "    case \"$low\" in firefox*|chrom*|google-chrome*|brave*|zen*|obsidian*|code*|discord*|kitty|alacritty|foot|wezterm|ghostty|quickshell) ;; " +
+            "      *) [ \"$FS\" -gt 0 ] || case \"$low\" in steam_app_*|gamescope|*.exe) true ;; *) [ \"$GPU\" -ge 15 ] ;; esac && GNAME=\"$CLS\" ;; " +
+            "    esac; " +
+            "  fi; " +
+            "fi; " +
+            "echo \"FALLBACK|$GPU|$GM|$GNAME\""
+        ]
+        stdout: StdioCollector {
+            onStreamFinished: {
+                if (!root.gameSleepGuardEnabled || gameGuardRunner.running) return;
+                var parts = text.trim().split("|");
+                if (parts[0] === "FALLBACK" && parts.length >= 4) {
+                    var gpuPct = Math.max(0, Math.min(100, parseInt(parts[1], 10) || 0));
+                    var gm = parts[2] === "1";
+                    var gname = parts[3] || "";
+                    root.gpuUsagePercent = gpuPct;
+                    root.hasGpuBlocker = gpuPct >= 20;
+                    root.hasGameModeBlocker = gm;
+                    root.hasGameProcessBlocker = gname !== "";
+                    root.gameProcessBlockerText = gname;
+                    root.gameProcessApi = gname !== "" ? "3D/Game" : "";
+                    root.hasGamepadBlocker = false;
+                    root.gamepadBlockerText = "";
+                }
+            }
+        }
+    }
+
     Process {
         id: scriptRunner
         function run(cmdStr) {
@@ -1616,7 +2017,7 @@ ShellRoot {
             "export PATH=\"$PATH:/run/current-system/sw/bin:/etc/profiles/per-user/$USER/bin:$HOME/.nix-profile/bin\"; " +
             "pkill -x albion-recorder 2>/dev/null || true; " +
             "BIN=''; " +
-            "for cand in " + JSON.stringify(root.recorderRustBinPath) + " \"$HOME/.config/quickshell/rust/albion-recorder/target/release/albion-recorder\" " + JSON.stringify(root.recorderBinPath) + " \"$HOME/.config/quickshell/albion-recorder\"; do " +
+            "for cand in " + JSON.stringify(root.recorderWorkspaceBinPath) + " " + JSON.stringify(root.recorderRustBinPath) + " \"$HOME/.config/quickshell/rust/target/release/albion-recorder\" \"$HOME/.config/quickshell/rust/albion-recorder/target/release/albion-recorder\" " + JSON.stringify(root.recorderBinPath) + " \"$HOME/.config/quickshell/albion-recorder\"; do " +
             "  if [ -e \"$cand\" ]; then " +
             "    [ -x \"$cand\" ] || chmod +x \"$cand\" 2>/dev/null || true; " +
             "    if [ -x \"$cand\" ]; then BIN=\"$cand\"; break; fi; " +
